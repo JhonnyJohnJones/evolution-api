@@ -888,11 +888,7 @@ export class ChatwootService {
     content: string,
     messageType: 'incoming' | 'outgoing' | undefined,
     privateMessage?: boolean,
-    attachments?: {
-      content: unknown;
-      encoding: string;
-      filename: string;
-    }[],
+    attachments?: { content: unknown; encoding: string; filename: string }[],
     messageBody?: any,
     sourceId?: string,
     quotedMsg?: MessageModel,
@@ -905,31 +901,51 @@ export class ChatwootService {
     }
 
     const replyToIds = await this.getReplyToIds(messageBody, instance);
-
+    
     const sourceReplyId = quotedMsg?.chatwootMessageId || null;
 
-    const message = await client.messages.create({
-      accountId: this.provider.accountId,
-      conversationId: conversationId,
-      data: {
-        content: content,
-        message_type: messageType,
-        attachments: attachments,
-        private: privateMessage || false,
-        source_id: sourceId,
-        content_attributes: {
-          ...replyToIds,
+    const sendMessage = async (convId: number) => {
+      return client.messages.create({
+        accountId: this.provider.accountId,
+        conversationId: convId,
+        data: {
+          content,
+          message_type: messageType,
+          attachments,
+          private: privateMessage || false,
+          source_id: sourceId,
+          content_attributes: { ...replyToIds },
+          source_reply_id: sourceReplyId ? sourceReplyId.toString() : null,
         },
-        source_reply_id: sourceReplyId ? sourceReplyId.toString() : null,
-      },
-    });
+      });
+    };
 
-    if (!message) {
-      this.logger.warn('message not found');
-      return null;
-    }
-
-    return message;
+    try {
+      const message = await sendMessage(conversationId);
+      if (!message) {
+        this.logger.warn('message not found');
+        return null;
+      }
+      return message;
+    } catch (err: any) {
+      // Se der erro 404, cria a conversa e tenta enviar novamente
+      if (err.status === 404 || err.response?.status === 404) {
+        this.logger.warn('Conversation not found, creating conversation...');
+        const newConversationId = await this.createConversation(instance, messageBody || {});
+        if (!newConversationId) {
+          this.logger.error('Failed to create conversation');
+          return null;
+        }
+        return await sendMessage(newConversationId);
+      } else if (err?.status === 403 || err.response?.status === 403) {
+        // Aqui só podemos logar e avisar, não criar conversa
+        this.logger.error(`Access denied (403) for conversationId ${conversationId}`);
+        return null;
+      } else {
+        this.logger.error(`Error sending message: ${err}`);
+        return null;
+      }
+    } 
   }
 
   public async getOpenConversationByContact(
